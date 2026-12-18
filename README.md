@@ -56,7 +56,7 @@ Track B builds ~500–1500 u voxel structures (fortresses, stations, vessels, ti
 
 **What's new in v2.4**
 - **Two Track B modes, chosen by you**: **Mode B1** *(default)* stays 100 % offline with 3-view visual-hull carving; **Mode B2** *(opt-in)* voxelizes a `.glb` / `.gltf` for organic, ornate or deeply sculpted forms. The skill asks which mode you want instead of assuming 3D input.
-- **Pluggable model sources** (`mesh_source.mjs`): `local` file *(default)*, `command` *(any CLI or local open-source model, run without a shell)*, `manual` web-UI / DCC hand-off, an optional `tripo` API adapter, and `registerProvider()` for any custom generator. Validated, SHA-256 cached, secrets redacted.
+- **Pluggable model sources** (`mesh_source.mjs`): `local` file *(default)*, `command` *(any CLI or local open-source model, run without a shell)*, `manual` web-UI / DCC hand-off, optional `tripo` and `meshy` API adapters, and `registerProvider()` for any custom generator. Validated, SHA-256 cached, secrets redacted.
 - **Mesh-to-voxel engine** (`mesh_to_voxel.mjs`): CPU 6-view alignment sheets, conservative voxelization, solidify, symmetry, palette & emissive rules, detail-zone carves, and multi-part splits with one unified AO bake and auto-anchored waves.
 - **Structure-aware shaders**: curved and organic forms lose black 1-voxel stair lines while keeping crisp 1 px silhouettes and real creases (`0 px` change on hard-surface assets); non-clipping emissives preserve crystal facets and shaded glow orbs; anchored wave modes (`'box'` / `'ellipsoid'`) keep root seams locked (`0 px` drift) with Early-Z intact.
 - **Verification**: `test_mesh_harness.mjs` **32/32** (synthetic `.glb`, 0 network calls) · `test_mega_kit.mjs` **78/78** · Python suite **26 passed / 0 failed**.
@@ -200,7 +200,7 @@ node scripts/mega_diff_utils.mjs hull --ref side.png --render side_render.png --
 
 ```bash
 node scripts/test_mesh_harness.mjs                                  # self-test: 32 checks, 0 network calls
-node scripts/mesh_source.mjs list-providers                         # local · command · manual · tripo (+ your own)
+node scripts/mesh_source.mjs list-providers                         # local · command · manual · tripo · meshy (+ your own)
 node scripts/mesh_source.mjs acquire --provider local --glb exports/vessel.glb --out build/vessel/mesh
 node scripts/mesh_source.mjs acquire --provider command --image concept_clean.png --out build/vessel/mesh \
     --cmd "my-image-to-3d --input {image} --output {out}"

@@ -21,6 +21,7 @@ const FAKE_HOME = path.join(TMP, 'home');
 fs.mkdirSync(FAKE_HOME, { recursive: true });
 // isolate secrets BEFORE the modules load: no real key, no real ~/.env, no network
 delete process.env.TRIPO_API_KEY;
+delete process.env.MESHY_API_KEY;
 process.env.MESH_SOURCE_FORBID_NETWORK = '1';
 process.env.USERPROFILE = FAKE_HOME; process.env.HOME = FAKE_HOME;
 let fetchCalls = 0;
@@ -39,7 +40,7 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  — ${detail}` : ''}`);
 }
 const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
-const childEnv = () => ({ ...process.env, TRIPO_API_KEY: '', USERPROFILE: FAKE_HOME, HOME: FAKE_HOME, MESH_SOURCE_FORBID_NETWORK: '1' });
+const childEnv = () => ({ ...process.env, TRIPO_API_KEY: '', MESHY_API_KEY: '', USERPROFILE: FAKE_HOME, HOME: FAKE_HOME, MESH_SOURCE_FORBID_NETWORK: '1' });
 const run = (script, args) => { const r = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: childEnv(), timeout: 300000 }); return { status: r.status, out: (r.stdout || '') + (r.stderr || ''), stdout: r.stdout || '' }; };
 
 // =============================================================================================== synthetic GLB builder
@@ -121,10 +122,10 @@ try {
   {
     const r = run(MS_CLI, ['list-providers', '--json']);
     let rows = []; try { rows = JSON.parse(r.stdout); } catch { /* fails below */ }
-    const ids = rows.map((x) => x.id), tr = rows.find((x) => x.id === 'tripo');
-    check('list-providers: local / command / manual / tripo listed, offline vs online classified, tripo key reported missing (no secret value)',
-      r.status === 0 && ['local', 'command', 'manual', 'tripo'].every((i) => ids.includes(i)) && rows.find((x) => x.id === 'local').offline && tr && !tr.offline && !tr.ready && tr.secrets[0].configured === false,
-      `${ids.join(',')} · tripo ready=${tr && tr.ready}`);
+    const ids = rows.map((x) => x.id), tr = rows.find((x) => x.id === 'tripo'), me = rows.find((x) => x.id === 'meshy');
+    check('list-providers: local / command / manual / tripo / meshy listed, offline vs online classified, keys reported missing (no secret value)',
+      r.status === 0 && ['local', 'command', 'manual', 'tripo', 'meshy'].every((i) => ids.includes(i)) && rows.find((x) => x.id === 'local').offline && tr && !tr.offline && !tr.ready && tr.secrets[0].configured === false && me && !me.offline && !me.ready && me.secrets[0].configured === false,
+      `${ids.join(',')} · tripo ready=${tr && tr.ready} · meshy ready=${me && me.ready}`);
   }
   {
     const out = path.join(TMP, 'ms_local');
@@ -225,6 +226,86 @@ try {
       rows.some((r) => r.id === 'studio_export' && r.ready) && m.status === 'ready' && m.providerMeta.preset === 'default' && m2.cached && /already registered/.test(dup) && /must implement/.test(bad), `${m.file}`);
     const m3 = await ms.acquireMesh({ provider: 'tripo', image: conceptPng, out: path.join(TMP, 'ms_custom'), log: false, dryRun: true, envFile: path.join(TMP, 'test.env') });
     check('in-process tripo dry run: plan only, fetch() never called', m3.status === 'dry-run' && m3.plan.keyConfigured === true && fetchCalls === 0, `fetch calls ${fetchCalls}`);
+  }
+  {
+    // meshy provider: missing key, env-file dry-run / no leak, and mocked v2 HTTP status + failure paths
+    const r1 = run(MS_CLI, ['check-provider', '--provider', 'meshy']);
+    const r2 = run(MS_CLI, ['acquire', '--provider', 'meshy', '--image', conceptPng, '--out', path.join(TMP, 'ms_meshy_nokey')]);
+    check('meshy: without a key check-provider is not ready (exit 3) and acquire fails cleanly (exit 1) before any network call',
+      r1.status === 3 && /not configured/.test(r1.out) && r2.status === 1 && /not configured/.test(r2.out) && !/network/i.test(r2.out), `exit ${r1.status} / ${r2.status}`);
+    const fakeMeshyKey = 'msy_TESTKEY_0123456789abcdefSECRET';
+    const meshyEnv = path.join(TMP, 'meshy.env');
+    fs.writeFileSync(meshyEnv, `export MESHY_API_KEY="${fakeMeshyKey}"\n`);
+    const r3 = run(MS_CLI, ['check-provider', '--provider', 'meshy', '--env-file', meshyEnv]);
+    const r4 = run(MS_CLI, ['acquire', '--provider', 'meshy', '--env-file', meshyEnv, '--image', conceptPng, '--out', path.join(TMP, 'ms_meshy_dry'), '--dry-run']);
+    const r5 = run(MS_CLI, ['list-providers', '--env-file', meshyEnv]);
+    const manDry = fs.readFileSync(path.join(TMP, 'ms_meshy_dry', 'mesh_source.json'), 'utf8');
+    const leaked = [r3.out, r4.out, r5.out, manDry].some((s) => s.includes(fakeMeshyKey) || s.includes('TESTKEY_0123'));
+    check('meshy: --env-file → ready; dry run + listing use latest/meshy-7 and never print the key; 0 network calls',
+      r3.status === 0 && /env-file/.test(r3.out) && r4.status === 0 && /"keyConfigured":true/.test(r4.out) && /"model":"latest"/.test(r4.out) && /"textureModel":"meshy-7"/.test(r4.out) && /MESHY_API_KEY:set/.test(r5.out) && !leaked, `leak ${leaked}`);
+
+    const origFetch = globalThis.fetch, glbBytes = fs.readFileSync(glbFile);
+    const jsonRes = (status, obj, headers = {}) => ({
+      ok: status >= 200 && status < 300, status,
+      headers: new Headers(headers),
+      text: async () => JSON.stringify(obj),
+    });
+    const binRes = (status, buf) => ({
+      ok: status >= 200 && status < 300, status,
+      headers: new Headers(),
+      arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+    });
+    try {
+      delete process.env.MESH_SOURCE_FORBID_NETWORK;
+      const seen = [];
+      let polls = 0;
+      globalThis.fetch = async (url, init = {}) => {
+        seen.push({ url: String(url), method: init.method || 'GET', headers: init.headers || {}, body: init.body ? JSON.parse(init.body) : null });
+        if (String(url).endsWith('/openapi/v2/balance')) return jsonRes(200, { balance: 420 });
+        if (String(url).endsWith('/openapi/v2/image-to-3d')) return jsonRes(202, { id: 'task-ok-1', status: 'PENDING' }, { 'retry-after': '0' });
+        if (String(url).endsWith('/openapi/v2/tasks/task-ok-1')) {
+          polls++;
+          return polls === 1
+            ? jsonRes(200, { id: 'task-ok-1', status: 'IN_PROGRESS', progress: 50 }, { 'retry-after': '0' })
+            : jsonRes(200, { id: 'task-ok-1', status: 'SUCCEEDED', progress: 100, consumed_credits: 30, output: { model_urls: { glb: 'https://assets.meshy.ai/mock/model.glb?sig=1' } } });
+        }
+        if (String(url).startsWith('https://assets.meshy.ai/mock/model.glb')) return binRes(200, glbBytes);
+        return jsonRes(404, { code: 'route_not_found', message: 'unexpected url' });
+      };
+      const bal = await ms.checkProvider('meshy', { online: true, envFile: meshyEnv, homeEnv: false });
+      const outOk = path.join(TMP, 'ms_meshy_ok');
+      const mOk = await ms.acquireMesh({ provider: 'meshy', image: conceptPng, out: outOk, envFile: meshyEnv, homeEnv: false, log: false });
+      const mHit = await ms.acquireMesh({ provider: 'meshy', image: conceptPng, out: outOk, envFile: meshyEnv, homeEnv: false, log: false });
+      const postReq = seen.find((x) => x.url.endsWith('/openapi/v2/image-to-3d'));
+      const dlReq = seen.find((x) => x.url.startsWith('https://assets.meshy.ai/'));
+      check('meshy (mocked HTTP): --online balance, POST /image-to-3d (latest + meshy-7 + User-Agent), poll IN_PROGRESS→SUCCEEDED, CDN download (no Auth), cached',
+        bal.ready && bal.balance === 420 && mOk.status === 'ready' && mOk.sha256 === sha(glbFile) && mOk.providerMeta.taskId === 'task-ok-1' && mOk.providerMeta.consumedCredits === 30 && mHit.cached === true &&
+        postReq && postReq.body.ai_model === 'latest' && postReq.body.texture_model === 'meshy-7' && /^data:image\/png;base64,/.test(postReq.body.image_url) && /^hybrid-voxel-sprite\//.test(postReq.headers['User-Agent']) &&
+        dlReq && !dlReq.headers.Authorization && polls === 2,
+        `bal ${bal.balance} · polls ${polls} · cached ${mHit.cached}`);
+
+      // mocked FAILED task clears .task.json and surfaces task_error.message
+      globalThis.fetch = async (url) => {
+        if (String(url).endsWith('/openapi/v2/image-to-3d')) return jsonRes(202, { id: 'task-fail-1', status: 'PENDING' }, { 'retry-after': '0' });
+        if (String(url).endsWith('/openapi/v2/tasks/task-fail-1')) return jsonRes(200, { id: 'task-fail-1', status: 'FAILED', task_error: { type: 'invalid_input', message: 'image too blurry' } });
+        return jsonRes(404, { code: 'route_not_found', message: 'unexpected' });
+      };
+      const outFail = path.join(TMP, 'ms_meshy_fail');
+      let failMsg = '';
+      try { await ms.acquireMesh({ provider: 'meshy', image: conceptPng, out: outFail, envFile: meshyEnv, homeEnv: false, log: false }); } catch (e) { failMsg = e.message; }
+      const leftoverTasks = fs.existsSync(path.join(outFail, 'cache')) ? fs.readdirSync(path.join(outFail, 'cache')).filter((f) => f.endsWith('.task.json')) : [];
+
+      // mocked HTTP 401 error redacts key
+      globalThis.fetch = async () => jsonRes(401, { code: 'unauthorized', message: `invalid token ${fakeMeshyKey}` });
+      let authMsg = '';
+      try { await ms.acquireMesh({ provider: 'meshy', image: conceptPng, out: path.join(TMP, 'ms_meshy_401'), envFile: meshyEnv, homeEnv: false, log: false }); } catch (e) { authMsg = e.message; }
+      check('meshy (mocked HTTP): FAILED task removes pending .task.json and surfaces task_error; HTTP 401 error redacts API key',
+        /FAILED/.test(failMsg) && /image too blurry/.test(failMsg) && leftoverTasks.length === 0 && /HTTP 401/.test(authMsg) && !authMsg.includes(fakeMeshyKey),
+        `${failMsg} | ${authMsg}`);
+    } finally {
+      globalThis.fetch = origFetch;
+      process.env.MESH_SOURCE_FORBID_NETWORK = '1';
+    }
   }
 
   // =========================================================================================== 2. mesh_to_voxel.mjs

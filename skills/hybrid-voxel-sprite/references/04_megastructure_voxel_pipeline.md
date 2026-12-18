@@ -36,7 +36,8 @@ what is available and whether each source is offline or online.
 | `local` (**default**) | an existing `.glb` / `.gltf` exported from Blender, MagicaVoxel, a kitbash library or a marketplace download (`--glb`) | offline, $0 |
 | `command` | runs **any** command-line tool the user trusts — a local open-source image-to-3D model, a Blender headless script, an in-house API wrapper — from a template (`--cmd "tool --in {image} --out {out}"`) | whatever that tool costs |
 | `manual` | prints a checklist and the exact drop path; the user generates or exports the model in any web UI or DCC tool and drops it there | the user's choice |
-| `tripo` | optional reference adapter for one image-to-3D API; runs only with `--provider tripo` **and** `TRIPO_API_KEY` configured | online, spends credits (SHA-256 cached) |
+| `tripo` | optional reference adapter for the Tripo image-to-3D API; runs only with `--provider tripo` **and** `TRIPO_API_KEY` configured | online, spends credits (SHA-256 cached) |
+| `meshy` | optional reference adapter for the Meshy v2 image-to-3D API (`latest` + `meshy-7` texture); runs only with `--provider meshy` **and** `MESHY_API_KEY` configured | online, spends credits (SHA-256 cached) |
 | yours | `registerProvider(id, adapter)` adds any other service in ~30 lines (§2B.3) | — |
 
 **Concept pre-clean rule (Mode B2).** Before any model is generated, remove everything that is not the structure from

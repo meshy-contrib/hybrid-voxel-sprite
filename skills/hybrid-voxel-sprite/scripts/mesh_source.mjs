@@ -14,6 +14,8 @@
 //                                     DCC tool, save it there, re-run (or --wait N seconds) → validated and cached
 //   tripo    (optional online reference adapter)  only when --provider tripo is given AND TRIPO_API_KEY is configured
 //                                     (process env, --env-file, or ~/.env). The key is never printed, logged or written.
+//   meshy    (optional online reference adapter)  only when --provider meshy is given AND MESHY_API_KEY is configured
+//                                     (process env, --env-file, or ~/.env). Uses Meshy v2 OpenAPI; key is never logged.
 //   + your own: registerProvider(id, adapter) — see references/04 §2B.3 for a ~30-line example.
 //
 // CLI
@@ -468,6 +470,99 @@ async function tripoApi(key, method, route, { json, form } = {}) {
   }
 }
 
+const MESHY_API = 'https://api.meshy.ai/openapi/v2';
+const MESHY_DEFAULT_MODEL = 'latest';
+const MESHY_DEFAULT_TEXTURE_MODEL = 'meshy-7';
+const MESHY_USER_AGENT = `hybrid-voxel-sprite/${MESH_SOURCE_VERSION}`;
+registerProvider('meshy', {
+  label: 'Meshy API (optional reference adapter)', kind: 'online', secrets: ['MESHY_API_KEY'],
+  describe: () => 'Image-to-3D via the Meshy v2 OpenAPI. Runs only with --provider meshy and MESHY_API_KEY set; spends credits; cached by SHA-256.',
+  check: async (o) => {
+    const s = resolveSecret('MESHY_API_KEY', secretOpts(o));
+    if (!s) return { ready: false, reason: 'MESHY_API_KEY not configured (env, --env-file or ~/.env)' };
+    if (!o.online) return { ready: true, reason: `key configured (${s.source}); add --online to query the credit balance` };
+    const { data: bal } = await meshyApi(s.value, 'GET', '/balance');
+    return { ready: true, reason: `key configured (${s.source}); balance ${bal.balance}`, balance: bal.balance };
+  },
+  cacheParams: (o) => ({ model: o.model || MESHY_DEFAULT_MODEL, textureModel: o.textureModel || MESHY_DEFAULT_TEXTURE_MODEL, texture: true, pbr: !!o.pbr }),
+  plan: (ctx) => {
+    const s = resolveSecret('MESHY_API_KEY', secretOpts(ctx.opts));
+    return {
+      endpoint: MESHY_API,
+      keyConfigured: !!s,
+      model: ctx.opts.model || MESHY_DEFAULT_MODEL,
+      textureModel: ctx.opts.textureModel || MESHY_DEFAULT_TEXTURE_MODEL,
+      steps: ['POST /image-to-3d (data URI)', 'GET /tasks/{id} (poll)', 'download .glb'],
+      image: ctx.opts.image || null,
+    };
+  },
+  acquire: async (ctx) => {
+    const key = ctx.secret('MESHY_API_KEY');
+    if (!key) throw new Error('meshy provider: MESHY_API_KEY not configured (env, --env-file or ~/.env)');
+    if (!ctx.opts.image) throw new Error('meshy provider needs --image <png|jpg|webp>');
+    const pending = path.join(ctx.outDir, 'cache', `${ctx.key}.task.json`);
+    let task = fs.existsSync(pending) ? JSON.parse(fs.readFileSync(pending, 'utf8')) : null;   // resume a polled task (no new credits)
+    let createdTask = null, initialWaitMs = 0;
+    if (!task) {
+      const ext = path.extname(ctx.opts.image).toLowerCase(), mime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' }[ext];
+      if (!mime) throw new Error(`meshy provider: unsupported image type ${ext}`);
+      const imageUrl = `data:${mime};base64,${fs.readFileSync(ctx.opts.image).toString('base64')}`;
+      const aiModel = ctx.opts.model || MESHY_DEFAULT_MODEL;
+      const textureModel = ctx.opts.textureModel || MESHY_DEFAULT_TEXTURE_MODEL;
+      const body = { image_url: imageUrl, ai_model: aiModel, should_texture: true, texture_model: textureModel, enable_pbr: !!ctx.opts.pbr, target_formats: ['glb'] };
+      const created = await meshyApi(key, 'POST', '/image-to-3d', { json: body, fetchFn: ctx.fetch });
+      if (!created.data || !created.data.id) throw new Error('meshy provider: create response missing task id');
+      task = { taskId: created.data.id, aiModel, textureModel };
+      createdTask = created.data;
+      initialWaitMs = created.retryAfterMs;
+      fs.writeFileSync(pending, JSON.stringify(task) + '\n');
+    }
+    let t = createdTask && createdTask.status === 'SUCCEEDED' ? createdTask : null;
+    if (!t) {
+      if (initialWaitMs > 0) await sleep(initialWaitMs);
+      for (const t0 = Date.now(); ;) {
+        const polled = await meshyApi(key, 'GET', `/tasks/${encodeURIComponent(task.taskId)}`, { fetchFn: ctx.fetch });
+        t = polled.data;
+        if (t.status === 'SUCCEEDED') break;
+        if (t.status === 'FAILED' || t.status === 'CANCELED') {
+          fs.rmSync(pending, { force: true });
+          const msg = t.task_error && t.task_error.message ? `: ${t.task_error.message}` : '';
+          throw new Error(`meshy task ended ${t.status}${msg}`);
+        }
+        if (Date.now() - t0 > (Number(ctx.opts.timeout) || 1800) * 1000) throw new Error('meshy task polling timed out — re-run to resume (no new credits)');
+        await sleep(polled.retryAfterMs);
+      }
+    }
+    const url = t.output && t.output.model_urls && t.output.model_urls.glb;
+    if (!url) throw new Error('meshy task: no glb URL in output');
+    const res = await ctx.fetch(url, { headers: { 'User-Agent': MESHY_USER_AGENT } });   // signed CDN URL: no Authorization header
+    if (!res.ok) throw new Error(`meshy download HTTP ${res.status}`);
+    fs.writeFileSync(ctx.target, Buffer.from(await res.arrayBuffer()));
+    fs.rmSync(pending, { force: true });
+    return { file: ctx.target, meta: { taskId: task.taskId, aiModel: task.aiModel, textureModel: task.textureModel, ...(typeof t.consumed_credits === 'number' ? { consumedCredits: t.consumed_credits } : {}) } };
+  },
+});
+async function meshyApi(key, method, route, { json, fetchFn = guardedFetch } = {}) {
+  registerSecret(key);
+  const headers = { Authorization: `Bearer ${key}`, 'User-Agent': MESHY_USER_AGENT };
+  let body;
+  if (json) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(json); }
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetchFn(`${MESHY_API}${route}`, { method, headers, body });
+    const text = await res.text();
+    let data = null; try { data = JSON.parse(text); } catch { /* not JSON */ }
+    const raRaw = res.headers && typeof res.headers.get === 'function' ? res.headers.get('retry-after') : null;
+    const raSec = raRaw !== null && raRaw !== '' && Number.isFinite(Number(raRaw)) ? Math.max(0, Number(raRaw)) : null;
+    if ((res.status === 429 || res.status >= 500) && attempt < 4) { await sleep(raSec !== null ? raSec * 1000 : 2000 * (attempt + 1)); continue; }
+    if (!res.ok || !data) {
+      const msg = data ? `${data.code ? `${data.code}: ` : ''}${data.message || ''}`.trim() : text.slice(0, 200);
+      const e = new Error(redact(`${method} ${route}: HTTP ${res.status}${msg ? ` ${msg}` : ''}`));
+      e.status = res.status; throw e;
+    }
+    return { data, retryAfterMs: raSec !== null ? raSec * 1000 : 5000 };
+  }
+}
+
 // =============================================================================================== CLI
 function parseCli(argv) {
   const [cmd, ...rest] = argv;
@@ -487,7 +582,7 @@ function parseCli(argv) {
 }
 const USAGE = `usage: mesh_source.mjs list-providers [--json] [--env-file f]
        mesh_source.mjs check-provider --provider <id> [--glb f] [--cmd "tool … {out}"] [--env-file f] [--online]
-       mesh_source.mjs acquire --provider <local|command|manual|tripo|…> [--glb f] [--image f] [--prompt t] [--cmd t]
+       mesh_source.mjs acquire --provider <local|command|manual|tripo|meshy|…> [--glb f] [--image f] [--prompt t] [--cmd t]
                                [--out dir] [--name stem] [--timeout s] [--wait s] [--env-file f] [--force] [--dry-run]`;
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === path.resolve(fileURLToPath(import.meta.url)).toLowerCase();

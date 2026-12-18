@@ -145,7 +145,7 @@ on that engine. Track B needs `01`–`03` only when the same scene also contains
    model, ask **which generation method** to use and show `node scripts/mesh_source.mjs list-providers`: `local`
    (default — their own Blender / MagicaVoxel / kitbash / downloaded file), `command` (any CLI or local open-source
    image-to-3D model they trust), `manual` (they generate or export in a web UI or DCC tool and drop the file), or an
-   optional online adapter such as `tripo` (only when selected and its key is configured; it spends credits). New
+   optional online adapter such as `tripo` or `meshy` (only when selected and its key is configured; it spends credits). New
    services plug in with `registerProvider(id, adapter)`. Pre-clean the concept image before generating: remove
    detached props, escorts, background objects and text (M24).
 1. **Stage 1 · Envelope.**
@@ -234,7 +234,7 @@ not ready). PNG textures decode natively; JPEG / WebP textures use Python + Pill
 
 ```bash
 node scripts/test_mesh_harness.mjs                 # self-test: 32 checks, ~10 s, synthetic .glb, 0 network calls
-node scripts/mesh_source.mjs list-providers        # local · command · manual · tripo (+ yours): offline / online, key set?
+node scripts/mesh_source.mjs list-providers        # local · command · manual · tripo · meshy (+ yours): offline / online, key set?
 node scripts/mesh_source.mjs acquire --provider local --glb exports/vessel.glb --out build/vessel/mesh
 node scripts/mesh_source.mjs acquire --provider command --image concept_clean.png --out build/vessel/mesh \
     --cmd "my-image-to-3d --input {image} --output {out}"         # any CLI you trust; tokenised, no shell
@@ -309,6 +309,6 @@ Do not ship a Track A target without all four gates **and** a by-eye inspection 
   `packed20` meshers, packer, material profiles, preview); [scripts/mega_diff_utils.mjs](scripts/mega_diff_utils.mjs)
   (PNG codec + G5 metrics and sheets); [scripts/test_mega_kit.mjs](scripts/test_mega_kit.mjs) (self-test, 78/78);
   Mode B2: [scripts/mesh_source.mjs](scripts/mesh_source.mjs) (provider registry: `local`, `command`, `manual`, optional
-  `tripo`, `registerProvider`), [scripts/mesh_to_voxel.mjs](scripts/mesh_to_voxel.mjs) (`.glb` / `.gltf` inspect, render,
+  `tripo`, `meshy`, `registerProvider`), [scripts/mesh_to_voxel.mjs](scripts/mesh_to_voxel.mjs) (`.glb` / `.gltf` inspect, render,
   voxelize, multi-part split) and [scripts/test_mesh_harness.mjs](scripts/test_mesh_harness.mjs) (self-test, 32/32);
   [references/04](references/04_megastructure_voxel_pipeline.md) (pipeline, with legacy formats in Appendix A).
